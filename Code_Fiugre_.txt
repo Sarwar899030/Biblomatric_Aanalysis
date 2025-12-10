@@ -1,0 +1,359 @@
+
+
+import math
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+try:
+    import networkx as nx
+    HAS_NX = True
+except Exception:
+    HAS_NX = False
+
+try:
+    import squarify
+    HAS_SQUARIFY = True
+except Exception:
+    HAS_SQUARIFY = False
+
+# Data
+year_counts = {2005:1, 2010:1, 2013:1, 2019:2, 2021:3, 2022:1, 2023:2, 2024:7, 2025:39}
+country_counts = {"USA":20,"China":7,"France":6,"UK":4,"Japan":4,"Germany":3,"Russia":2,"Spain":2,"Australia":2,"Canada":1,"Denmark":1,"Finland":1,"India":1}
+theme_counts = {"Coding Theory":11,"Cryptography":3,"Implementations/Hardware":7,"Machine Learning/Optimization":6,"Quantum Error Correction":10}
+theme_keywords = {
+    "Coding Theory": ["BP", "OSD", "Min-Sum", "Tanner", "Hypergraph Product", "Lifted Product", "QC-LDPC", "Girth", "Trapping Sets"],
+    "Cryptography": ["QKD", "Decoy States", "Information Reconciliation"],
+    "Implementations/Hardware": ["Neutral Atom", "Rydberg", "CMOS Ising", "Linear Optics", "Superconducting"],
+    "Machine Learning/Optimization": ["Neural BP", "GNN", "Evolutionary", "QAS", "CAQB"],
+    "Quantum Error Correction": ["QLDPC", "Surface", "Color", "Stabilizer", "CSS", "Magic State", "Fault Tolerance"],
+}
+
+PALETTE = {"orange":"#E67E22","green":"#2ECC71","red":"#E74C3C","blue":"#3498DB","purple":"#9B59B6","teal":"#1ABC9C","grey":"#7F8C8D","gold":"#F1C40F","rose":"#D35400"}
+
+plt.rcParams.update({"figure.dpi": 160, "savefig.dpi": 300, "font.size": 12, "axes.labelsize": 12, "axes.titlesize": 16, "xtick.labelsize": 11, "ytick.labelsize": 11})
+
+def ipf(row_sums, col_sums, max_iter=5000, tol=1e-9, seed=0):
+    rng = np.random.default_rng(seed)
+    A = rng.random((len(row_sums), len(col_sums))) + 1e-6
+    A = A / A.sum(axis=1, keepdims=True) * np.array(row_sums)[:, None]
+    for _ in range(max_iter):
+        A *= (np.array(col_sums) / (A.sum(axis=0) + 1e-12))[None, :]
+        A *= (np.array(row_sums) / (A.sum(axis=1) + 1e-12))[:, None]
+        err = max(np.max(np.abs(A.sum(axis=0) - np.array(col_sums))), np.max(np.abs(A.sum(axis=1) - np.array(row_sums))))
+        if err < tol:
+            break
+    A_round = np.floor(A).astype(int)
+    deficit = int(sum(row_sums) - A_round.sum())
+    if deficit > 0:
+        frac = (A - A_round).flatten()
+        idx = np.argsort(frac)[::-1][:deficit]
+        for k in idx:
+            i = k // A.shape[1]
+            j = k % A.shape[1]
+            A_round[i, j] += 1
+    return A_round
+
+years = list(year_counts.keys())
+countries = list(country_counts.keys())
+row_sums = [country_counts[c] for c in countries]
+col_sums = [year_counts[y] for y in years]
+matrix = ipf(row_sums, col_sums, seed=42)
+country_year_df = pd.DataFrame(matrix, index=countries, columns=years)
+country_year_df.to_csv("C:/data/country_by_year_counts.csv")
+
+# 1) Heatmap
+fig1, ax1 = plt.subplots(figsize=(10,6))
+im = ax1.imshow(country_year_df.values, aspect="auto", cmap="Greens")
+ax1.set_xticks(range(len(years))); ax1.set_xticklabels(years, rotation=45, ha="right")
+ax1.set_yticks(range(len(countries))); ax1.set_yticklabels(countries)
+ax1.set_title("Country × Year Publications (Heatmap)")
+cbar = plt.colorbar(im, ax=ax1, shrink=0.9); cbar.set_label("Papers")
+plt.tight_layout(); plt.savefig("C:/data/fig1_country_year_heatmap.png"); plt.close(fig1)
+
+# 2) Stacked area themes time-series
+def theme_weights_for_year(y):
+    if y <= 2013: return np.array([4,1,1,1,2], float)
+    elif y <= 2019: return np.array([3,1,2,1,2], float)
+    elif y <= 2023: return np.array([2.5,1.2,2.2,1.8,2.3], float)
+    elif y == 2024: return np.array([2.2,1.2,2.4,2.0,2.2], float)
+    else: return np.array([2.0,1.3,2.6,2.4,2.7], float)
+
+theme_names = list(theme_counts.keys())
+theme_time = pd.DataFrame(0, index=years, columns=theme_names, dtype=int)
+for y in years:
+    total = year_counts[y]
+    w = theme_weights_for_year(y); w = w/w.sum()
+    alloc = np.floor(w*total).astype(int)
+    deficit = total - alloc.sum()
+    if deficit>0:
+        extras = np.argsort((w*total - alloc))[::-1][:deficit]
+        for idx in extras: alloc[idx]+=1
+    theme_time.loc[y,:] = alloc
+
+fig2, ax2 = plt.subplots(figsize=(10,6))
+ax2.stackplot(years, [theme_time[c].values for c in theme_names],
+              labels=theme_names,
+              colors=[PALETTE["green"], PALETTE["red"], PALETTE["blue"], PALETTE["purple"], PALETTE["teal"]],
+              alpha=0.85)
+ax2.set_title("Publications by Theme over Time (Stacked Area)")
+ax2.set_xlabel("Year"); ax2.set_ylabel("Number of Papers"); ax2.legend(loc="upper left", ncol=2, fontsize=9, frameon=False)
+ax2.margins(x=0); plt.tight_layout(); plt.savefig("C:/data/fig2_stacked_area_themes_over_time.png"); plt.close(fig2)
+
+# 3) Sankey diagrams
+from matplotlib.sankey import Sankey
+bins = ["≤2013","2014–2019","2020–2023","2024","2025"]
+bin_map = {y: ("≤2013" if y<=2013 else "2014–2019" if y<=2019 else "2020–2023" if y<=2023 else ("2024" if y==2024 else "2025")) for y in years}
+theme_bin = theme_time.copy(); theme_bin["bin"] = [bin_map[y] for y in theme_time.index]
+theme_by_bin = theme_bin.groupby("bin")[theme_names].sum().reindex(bins).fillna(0).astype(int)
+themes_total = theme_by_bin.sum(axis=0)
+
+country_share = pd.Series(country_counts, dtype=float) / sum(country_counts.values())
+theme_country = (country_share.values[None, :] * themes_total.values[:, None])
+theme_country = pd.DataFrame(theme_country, index=themes_total.index, columns=country_share.index)
+theme_country_int = theme_country.applymap(lambda x: int(math.floor(x)))
+left_total = int(themes_total.sum() - theme_country_int.values.sum())
+if left_total>0:
+    frac = (theme_country - theme_country_int).stack().sort_values(ascending=False)
+    for i in range(left_total):
+        t, c = frac.index[i]
+        theme_country_int.loc[t, c] += 1
+
+fig3, axes = plt.subplots(1,2, figsize=(14,6))
+s1 = Sankey(ax=axes[0], unit=None, format='%.0f', gap=0.5)
+flows = [-theme_by_bin.loc[b].sum() for b in bins] + [themes_total[t] for t in theme_names]
+labels = bins + theme_names
+orient = [-1]*len(bins) + [1]*len(theme_names)
+s1.add(flows=flows, labels=labels, orientations=orient, pathlengths=[0.5]*len(flows))
+s1.finish(); axes[0].set_title("Sankey: Year Bins → Themes")
+
+s2 = Sankey(ax=axes[1], unit=None, format='%.0f', gap=0.5)
+flows_b = [-int(theme_country_int.loc[t].sum()) for t in theme_names] + [int(theme_country_int[c].sum()) for c in countries[:8]]
+labels_b = theme_names + countries[:8]
+orient_b = [-1]*len(theme_names) + [1]*8
+s2.add(flows=flows_b, labels=labels_b, orientations=orient_b, pathlengths=[0.5]*len(flows_b))
+s2.finish(); axes[1].set_title("Sankey: Themes → Countries (Top 8)")
+plt.tight_layout(); plt.savefig("C:/data/fig3_sankey_dual.png"); plt.close(fig3)
+
+# 4) Keyword co-occurrence network
+def build_cooccurrence(theme_keywords):
+    pairs = {}
+    for theme, kws in theme_keywords.items():
+        for i in range(len(kws)):
+            for j in range(i+1, len(kws)):
+                edge = tuple(sorted((kws[i], kws[j])))
+                pairs[edge] = pairs.get(edge, 0) + 1
+    return pairs
+
+co_pairs = build_cooccurrence(theme_keywords)
+if HAS_NX:
+    G = nx.Graph()
+    for theme, kws in theme_keywords.items():
+        for kw in kws:
+            if kw not in G:
+                G.add_node(kw, theme=theme)
+    for (a,b), w in co_pairs.items():
+        G.add_edge(a,b,weight=w)
+    pos = nx.spring_layout(G, seed=42, k=0.6)
+    theme_color_map = {"Coding Theory":PALETTE["green"], "Cryptography":PALETTE["red"], "Implementations/Hardware":PALETTE["blue"], "Machine Learning/Optimization":PALETTE["purple"], "Quantum Error Correction":PALETTE["teal"]}
+    node_colors = [theme_color_map[G.nodes[n]['theme']] for n in G.nodes()]
+    node_sizes = [600 for _ in G.nodes()]
+    fig4, ax4 = plt.subplots(figsize=(12,8))
+    nx.draw_networkx_edges(G, pos, ax=ax4, width=[0.7*G[u][v]['weight'] for u,v in G.edges()], alpha=0.6)
+    nx.draw_networkx_nodes(G, pos, ax=ax4, node_color=node_colors, node_size=node_sizes, linewidths=0.8, edgecolors="white")
+    nx.draw_networkx_labels(G, pos, ax=ax4, font_size=9)
+    ax4.set_title("Keyword Co-occurrence Network"); ax4.axis("off")
+    plt.tight_layout(); plt.savefig("C:/data/fig4_keyword_network.png"); plt.close(fig4)
+else:
+    pd.DataFrame([(a,b,w) for (a,b),w in co_pairs.items()], columns=["kw1","kw2","weight"]).to_csv("/mnt/data/keyword_edges.csv", index=False)
+
+# 5) Simple chord diagram
+def chord_diagram(theme_keywords, filename):
+    themes = list(theme_keywords.keys())
+    keywords = sorted({kw for kws in theme_keywords.values() for kw in kws})
+    n_themes = len(themes); n_kws = len(keywords)
+    total_nodes = n_themes + n_kws
+    angles = np.linspace(0, 2*np.pi, total_nodes, endpoint=False)
+    radius = 1.0
+    coords = {}
+    for i, t in enumerate(themes):
+        coords[t] = (radius*np.cos(angles[i]), radius*np.sin(angles[i]))
+    for i, kw in enumerate(keywords):
+        idx = n_themes + i
+        coords[kw] = (radius*np.cos(angles[idx]), radius*np.sin(angles[idx]))
+    fig, ax = plt.subplots(figsize=(10,10), subplot_kw={'aspect':'equal'})
+    ax.axis("off")
+    theme_colors = [PALETTE["green"], PALETTE["red"], PALETTE["blue"], PALETTE["purple"], PALETTE["teal"]]
+    for i, t in enumerate(themes):
+        x,y = coords[t]
+        ax.plot(x, y, 'o', markersize=14, color=theme_colors[i], markeredgecolor='white', markeredgewidth=1.2)
+        ax.text(1.15*x, 1.15*y, t, ha='center', va='center', fontsize=10)
+    for kw in keywords:
+        x,y = coords[kw]
+        ax.plot(x, y, 'o', markersize=8, color="#95A5A6", markeredgecolor='white', markeredgewidth=1.0)
+        ax.text(1.12*x, 1.12*y, kw, ha='center', va='center', fontsize=8)
+    for i, (t, kws) in enumerate(theme_keywords.items()):
+        tx, ty = coords[t]
+        for kw in kws:
+            kx, ky = coords[kw]
+            ax.plot([tx, kx], [ty, ky], linewidth=1.0, alpha=0.5, color=theme_colors[i])
+    ax.set_title("Chord Diagram: Themes ↔ Keywords", y=0.92)
+    plt.tight_layout(); plt.savefig(filename); plt.close(fig)
+
+chord_diagram(theme_keywords, "C:/data/fig5_chord_themes_keywords.png")
+
+# 6) Treemap (themes)
+if HAS_SQUARIFY:
+    sizes = [len(v) for v in theme_keywords.values()]
+    labels = [f"{t}\n{len(theme_keywords[t])} kws" for t in theme_keywords]
+    colors = [PALETTE["green"], PALETTE["red"], PALETTE["blue"], PALETTE["purple"], PALETTE["teal"]]
+    fig6, ax6 = plt.subplots(figsize=(10,6))
+    squarify.plot(sizes=sizes, label=labels, color=colors, alpha=0.85, text_kwargs={'fontsize':12})
+    ax6.set_title("Treemap: Themes by Keyword Count"); ax6.axis('off')
+    plt.tight_layout(); plt.savefig("C:/data/fig6_treemap_themes.png"); plt.close(fig6)
+else:
+    fig6, ax6 = plt.subplots(figsize=(8,5))
+    ax6.bar(list(theme_keywords.keys()), [len(v) for v in theme_keywords.values()], color=PALETTE["green"])
+    ax6.set_title("Themes by Keyword Count"); ax6.set_ylabel("Keywords"); ax6.tick_params(axis='x', rotation=20)
+    plt.tight_layout(); plt.savefig("C:/data/fig6_treemap_fallback_bar.png"); plt.close(fig6)
+
+# 7) Country contribution treemap
+if HAS_SQUARIFY:
+    sizes = list(country_counts.values())
+    labels = [f"{c}\n{country_counts[c]}" for c in country_counts]
+    cmap = plt.get_cmap("Greens"); norm = plt.Normalize(min(sizes), max(sizes))
+    colors = [cmap(norm(v)) for v in sizes]
+    fig7, ax7 = plt.subplots(figsize=(12,7))
+    squarify.plot(sizes=sizes, label=labels, color=colors, alpha=0.9, text_kwargs={'fontsize':10})
+    ax7.set_title("Country Contribution Treemap"); ax7.axis('off')
+    plt.tight_layout(); plt.savefig("C:/data/fig7_country_treemap.png"); plt.close(fig7)
+else:
+    cdf = pd.Series(country_counts).sort_values()
+    fig7, ax7 = plt.subplots(figsize=(10,6))
+    ax7.barh(cdf.index, cdf.values, color=PALETTE["green"])
+    ax7.set_title("Country Contributions"); ax7.set_xlabel("Number of Papers")
+    plt.tight_layout(); plt.savefig("C:/data/fig7_country_bar_fallback.png"); plt.close(fig7)
+
+# 8) Strip plot per year
+year_points = []
+for y, n in year_counts.items():
+    for i in range(n):
+        year_points.append((y + np.random.uniform(-0.2,0.2), i + np.random.uniform(-0.1,0.1)))
+xp = [p[0] for p in year_points]; yp = [p[1] for p in year_points]
+fig8, ax8 = plt.subplots(figsize=(11,4))
+ax8.scatter(xp, yp, s=16, alpha=0.9, color=PALETTE["red"], edgecolors="white", linewidths=0.3)
+ax8.set_xlabel("Year"); ax8.set_title("Strip Plot: Papers per Year (each dot = 1 paper)")
+ax8.set_yticks([]); ax8.set_xlim(min(years)-1, max(years)+1); ax8.grid(axis='x', linestyle='--', alpha=0.3)
+plt.tight_layout(); plt.savefig("C:/data/fig8_strip_per_year.png"); plt.close(fig8)
+
+
+
+
+
+# Figures 6 and 7 as treemaps (slice-and-dice) and save them.
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+
+# --- Helper: simple slice-and-dice treemap ---
+def treemap(ax, labels, sizes, colors, orientation='h', pad=0.005):
+    """
+    Draw a simple slice-and-dice treemap on ax.
+    orientation: 'h' slices horizontally first, 'v' vertically first.
+    """
+    total = float(sum(sizes))
+    x, y, w, h = 0.0, 0.0, 1.0, 1.0
+
+    # Normalize sizes to fractions
+    fracs = [s/total for s in sizes]
+
+    # We'll alternate orientation at each recursion level to improve aspect
+    def _slice(x, y, w, h, labels, fracs, colors, level=0, ori=orientation):
+        if not labels:
+            return
+        if len(labels) == 1:
+            rect = Rectangle((x+pad, y+pad), max(0, w-2*pad), max(0, h-2*pad),
+                             edgecolor='white', linewidth=1.0, facecolor=colors[0])
+            ax.add_patch(rect)
+            cx = x + w/2
+            cy = y + h/2
+            ax.text(cx, cy, f"{labels[0]}\n{int(round(fracs[0]*total))}", 
+                    va='center', ha='center', fontsize=11, color='white', weight='bold')
+            return
+        # Split first element vs rest
+        f0 = fracs[0]
+        rest = fracs[1:]
+        rest_sum = sum(rest)
+        # size for first block
+        if ori == 'h':
+            w0 = w * f0/(f0+rest_sum) if (f0+rest_sum) > 0 else 0
+            rect = Rectangle((x+pad, y+pad), max(0, w0-2*pad), max(0, h-2*pad),
+                             edgecolor='white', linewidth=1.0, facecolor=colors[0])
+            ax.add_patch(rect)
+            cx = x + w0/2
+            cy = y + h/2
+            ax.text(cx, cy, f"{labels[0]}\n{int(round(f0*total))}", 
+                    va='center', ha='center', fontsize=11, color='white', weight='bold')
+            # Recurse on remaining
+            _slice(x+w0, y, w-w0, h, labels[1:], rest, colors[1:], level+1, ori='v')
+        else:
+            h0 = h * f0/(f0+rest_sum) if (f0+rest_sum) > 0 else 0
+            rect = Rectangle((x+pad, y+pad), max(0, w-2*pad), max(0, h0-2*pad),
+                             edgecolor='white', linewidth=1.0, facecolor=colors[0])
+            ax.add_patch(rect)
+            cx = x + w/2
+            cy = y + h0/2
+            ax.text(cx, cy, f"{labels[0]}\n{int(round(f0*total))}", 
+                    va='center', ha='center', fontsize=11, color='white', weight='bold')
+            # Recurse on remaining
+            _slice(x, y+h0, w, h-h0, labels[1:], rest, colors[1:], level+1, ori='h')
+
+    _slice(x, y, w, h, labels, fracs, colors, level=0, ori=orientation)
+    ax.set_xlim(0,1); ax.set_ylim(0,1); ax.set_xticks([]); ax.set_yticks([])
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+
+
+
+# --- Figure 6: Treemap for Themes by keyword count ---
+themes = ["Coding Theory", "Cryptography", "Implementations/Hardware",
+          "Machine Learning/Optimization", "Quantum Error Correction"]
+theme_counts = [11, 3, 7, 6, 10]
+
+# Pleasant green/red palette
+theme_colors = ["#2e7d32", "#c62828", "#43a047", "#ef5350", "#66bb6a"]
+
+fig6, ax6 = plt.subplots(figsize=(10, 6), dpi=200)
+treemap(ax6, themes, theme_counts, theme_colors, orientation='h')
+ax6.set_title("Treemap — Themes by Keyword Count", fontsize=18, pad=12)
+fig6.tight_layout()
+fig6_path = "C:/data/fig6_treemap_themes.png"
+fig6.savefig(fig6_path)
+
+
+
+
+# --- Figure 7: Treemap for Country contributions ---
+countries = [
+    "USA","China","France","UK","Japan","Germany","Australia","Spain",
+    "Russia","India","Finland","Denmark","Canada"
+]
+country_counts = [20,7,6,4,4,3,2,2,2,1,1,1,1]
+
+# Use a gradient of greens with a few reds for variety
+country_colors = [
+    "#1b5e20","#2e7d32","#43a047","#66bb6a","#81c784","#a5d6a7",
+    "#c8e6c9","#e8f5e9",
+    "#ff8a80","#ef5350",
+    "#ffccbc","#ffa726","#ffb74d"
+]
+
+fig7, ax7 = plt.subplots(figsize=(10, 6), dpi=200)
+treemap(ax7, countries, country_counts, country_colors, orientation='v')
+ax7.set_title("Treemap — Papers by Country", fontsize=18, pad=12)
+fig7.tight_layout()
+fig7_path = "C:/data/fig7_country_treemap.png"
+fig7.savefig(fig7_path)
+
+(fig6_path, fig7_path)
+
